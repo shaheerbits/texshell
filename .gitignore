@@ -1,0 +1,3 @@
+.zig-cache
+src/root.zig
+zig-out
