@@ -57,6 +57,11 @@ pub fn main(init: std.process.Init) !void {
                     try zout.flush();
                     break;
                 },
+                else => {
+                    try zout.print("{any}", .{err});
+                    try zout.flush();
+                    break;
+                },
             };
         }
     }
