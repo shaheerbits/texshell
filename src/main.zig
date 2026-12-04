@@ -2,7 +2,12 @@ const std = @import("std");
 const ArrayList = std.ArrayList;
 const Allocator = std.mem.Allocator;
 
-pub fn runChildProcess(allocator: Allocator, io: std.Io, zout: *std.Io.Writer, input: []const u8) !void {
+pub fn runChildProcess(
+    allocator: Allocator,
+    io: std.Io,
+    stdout: *std.Io.Writer,
+    input: []const u8,
+) !void {
     var token_list: ArrayList([]const u8) = .empty;
     defer token_list.deinit(allocator);
 
@@ -13,54 +18,61 @@ pub fn runChildProcess(allocator: Allocator, io: std.Io, zout: *std.Io.Writer, i
     const args: []const []const u8 = try token_list.toOwnedSlice(allocator);
     defer allocator.free(args);
 
-    const result = try std.process.run(
+    const process_result = try std.process.run(
         allocator,
         io,
-        .{ .argv = args },
+        .{
+            .argv = args,
+        },
     );
 
-    defer allocator.free(result.stderr);
-    defer allocator.free(result.stdout);
+    defer allocator.free(process_result.stderr);
+    defer allocator.free(process_result.stdout);
 
-    try zout.print("{s}", .{result.stdout});
-    try zout.flush();
+    try stdout.print("{s}", .{process_result.stdout});
+    try stdout.print("{s}", .{process_result.stderr});
+
+    try stdout.print("Process terminated: {f}\n", .{process_result.term});
+    try stdout.flush();
 }
 
 pub fn main(init: std.process.Init) !void {
-    var writer_buffer: [514]u8 = undefined;
-    var writer = std.Io.File.stdout().writer(init.io, &writer_buffer);
-    const zout = &writer.interface;
+    var stdout_buffer: [514]u8 = undefined;
+    var stdout_writer = std.Io.File.stdout().writer(init.io, &stdout_buffer);
+    const stdout = &stdout_writer.interface;
 
-    var rbuffer: [514]u8 = undefined;
-    var reader = std.Io.File.stdin().reader(init.io, &rbuffer);
-    const r = &reader.interface;
+    var stdin_buffer: [514]u8 = undefined;
+    var stdin_reader = std.Io.File.stdin().reader(init.io, &stdin_buffer);
+    const stdin = &stdin_reader.interface;
 
-    var safe: std.heap.SafeAllocator = .init(std.heap.page_allocator, .{});
-    defer std.debug.assert(safe.deinit() == 0);
-    const allocator = safe.allocator();
+    var safe_allocator: std.heap.SafeAllocator = .init(
+        std.heap.page_allocator,
+        .{},
+    );
+
+    defer std.debug.assert(safe_allocator.deinit() == 0);
+    const allocator = safe_allocator.allocator();
 
     while (true) {
-        try zout.writeAll("Texshell > ");
-        try zout.flush();
+        try stdout.writeAll("Texshell > ");
+        try stdout.flush();
 
-        const input = try r.takeDelimiter('\n') orelse break;
-        const trimmed_input = std.mem.trim(u8, input, &std.ascii.whitespace);
+        const input = try stdin.takeDelimiter('\n') orelse break;
+        const command_line = std.mem.trim(u8, input, &std.ascii.whitespace);
 
-        if (std.mem.eql(u8, trimmed_input, "exit")) {
-            try zout.writeAll("Goodbye!");
-            try zout.flush();
+        if (std.mem.eql(u8, command_line, "exit")) {
+            try stdout.writeAll("Goodbye!");
+            try stdout.flush();
             break;
         } else {
-            runChildProcess(allocator, init.io, zout, trimmed_input) catch |err| switch (err) {
-                .OutOfMemory => {
-                    try zout.writeAll("MemoryError: You Are Out of Memory!");
-                    try zout.flush();
-                    break;
+            runChildProcess(allocator, init.io, stdout, command_line) catch |err| switch (err) {
+                error.OutOfMemory => {
+                    try stdout.writeAll("MemoryError: You Are Out of Memory!\n");
+                    try stdout.flush();
                 },
                 else => {
-                    try zout.print("{any}", .{err});
-                    try zout.flush();
-                    break;
+                    try stdout.print("{any}\n", .{err});
+                    try stdout.flush();
                 },
             };
         }
