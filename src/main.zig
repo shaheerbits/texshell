@@ -2,7 +2,7 @@ const std = @import("std");
 const ArrayList = std.ArrayList;
 const Allocator = std.mem.Allocator;
 
-pub fn runChildProcess(allocator: Allocator, io: std.Io, w: *std.Io.Writer, input: []const u8) !void {
+pub fn runChildProcess(allocator: Allocator, io: std.Io, zout: *std.Io.Writer, input: []const u8) !void {
     var token_list: ArrayList([]const u8) = .empty;
     defer token_list.deinit(allocator);
 
@@ -22,41 +22,41 @@ pub fn runChildProcess(allocator: Allocator, io: std.Io, w: *std.Io.Writer, inpu
     defer allocator.free(result.stderr);
     defer allocator.free(result.stdout);
 
-    try w.print("{s}", .{result.stdout});
-    try w.flush();
+    try zout.print("{s}", .{result.stdout});
+    try zout.flush();
 }
 
 pub fn main(init: std.process.Init) !void {
-    // Writer decl
-    var wbuffer: [514]u8 = undefined;
-    var writer = std.Io.File.stdout().writer(init.io, &wbuffer);
-    const w = &writer.interface;
+    var writer_buffer: [514]u8 = undefined;
+    var writer = std.Io.File.stdout().writer(init.io, &writer_buffer);
+    const zout = &writer.interface;
 
-    // Reader decl
     var rbuffer: [514]u8 = undefined;
     var reader = std.Io.File.stdin().reader(init.io, &rbuffer);
     const r = &reader.interface;
 
-    // Safe allocator to use later
     var safe: std.heap.SafeAllocator = .init(std.heap.page_allocator, .{});
     defer std.debug.assert(safe.deinit() == 0);
     const allocator = safe.allocator();
 
-    // REPL
     while (true) {
-        try w.writeAll("Texshell > ");
-        try w.flush();
+        try zout.writeAll("Texshell > ");
+        try zout.flush();
 
         const input = try r.takeDelimiter('\n') orelse break;
         const trimmed_input = std.mem.trim(u8, input, &std.ascii.whitespace);
 
         if (std.mem.eql(u8, trimmed_input, "exit")) {
-            try w.writeAll("Goodbye!");
-            try w.flush();
+            try zout.writeAll("Goodbye!");
+            try zout.flush();
             break;
         } else {
-            runChildProcess(allocator, init.io, w, trimmed_input) catch |err| {
-                std.debug.print("Error occured: {any}\n", .{err});
+            runChildProcess(allocator, init.io, zout, trimmed_input) catch |err| switch (err) {
+                .OutOfMemory => {
+                    try zout.writeAll("MemoryError: You Are Out of Memory!");
+                    try zout.flush();
+                    break;
+                },
             };
         }
     }
