@@ -2,31 +2,15 @@ const std = @import("std");
 const ArrayList = std.ArrayList;
 const Allocator = std.mem.Allocator;
 
-pub fn runChildProcess(
-    allocator: Allocator,
+pub fn createChildProcess(
     io: std.Io,
     stdout: *std.Io.Writer,
     stderr: *std.Io.Writer,
-    input: []const u8,
+    args: []const []const u8,
 ) !void {
-    var token_list: ArrayList([]const u8) = .empty;
-    defer token_list.deinit(allocator);
-
-    var token_iter = std.mem.tokenizeScalar(u8, input, ' ');
-
-    while (token_iter.next()) |token| try token_list.append(allocator, token);
-
-    const args: []const []const u8 = try token_list.toOwnedSlice(allocator);
-    defer allocator.free(args);
-
     var child = try std.process.spawn(
         io,
-        .{
-            .argv = args,
-            .stdin = .inherit,
-            .stdout = .inherit,
-            .stderr = .inherit,
-        },
+        .{ .argv = args, .stdin = .inherit, .stdout = .inherit, .stderr = .inherit },
     );
 
     const term = try child.wait(io);
@@ -55,6 +39,26 @@ pub fn runChildProcess(
 pub fn reportError(stderr: *std.Io.Writer, err: anyerror) !void {
     try stderr.print("Error: {s}\n", .{@errorName(err)});
     try stderr.flush();
+}
+
+pub fn getCwd(io: std.Io, path_buffer: *[std.Io.Dir.max_path_bytes]u8) ![]u8 {
+    const path_length = try std.process.currentPath(io, path_buffer);
+    return path_buffer[0..path_length];
+}
+
+pub fn pwd(io: std.Io, stdout: *std.Io.Writer) !void {
+    var path_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    try stdout.print("{s}\n", .{try getCwd(io, &path_buffer)});
+    try stdout.flush();
+}
+
+pub fn cd(io: std.Io, environ_map: *std.process.Environ.Map, args: []const []const u8) !void {
+    const target_dir = if (args.len < 2)
+        environ_map.get("HOME") orelse environ_map.get("USERPROFILE") orelse return error.HomeNotFound
+    else
+        args[1];
+
+    try std.process.setCurrentPath(io, target_dir);
 }
 
 pub fn main(init: std.process.Init) !void {
@@ -87,12 +91,30 @@ pub fn main(init: std.process.Init) !void {
 
         if (command_line.len == 0) continue;
 
-        if (std.mem.eql(u8, command_line, "exit")) {
+        var token_list: ArrayList([]const u8) = .empty;
+        defer token_list.deinit(allocator);
+
+        var token_iter = std.mem.tokenizeAny(u8, command_line, " ");
+
+        while (token_iter.next()) |token| try token_list.append(allocator, token);
+        const args: []const []const u8 = try token_list.toOwnedSlice(allocator);
+        defer allocator.free(args);
+
+        if (std.mem.eql(u8, args[0], "exit")) {
             try stdout.writeAll("Goodbye!\n");
             try stdout.flush();
             break;
+        } else if (std.mem.eql(u8, args[0], "pwd")) {
+            pwd(init.io, stdout) catch |err| try reportError(stderr, err);
+        } else if (std.mem.eql(u8, args[0], "cd")) {
+            cd(init.io, init.environ_map, args) catch |err| try reportError(stderr, err);
         } else {
-            runChildProcess(allocator, init.io, stdout, stderr, command_line) catch |err| {
+            createChildProcess(
+                init.io,
+                stdout,
+                stderr,
+                args,
+            ) catch |err| {
                 try reportError(stderr, err);
             };
         }
