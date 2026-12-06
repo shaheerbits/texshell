@@ -2,6 +2,85 @@ const std = @import("std");
 const ArrayList = std.ArrayList;
 const Allocator = std.mem.Allocator;
 
+const State = enum {
+    normal,
+    single_quote,
+    double_quote,
+};
+
+pub fn parseArguments(allocator: Allocator, command_line: []const u8) ![][]const u8 {
+    var args: ArrayList([]const u8) = .empty;
+    errdefer {
+        for (args.items) |arg| allocator.free(arg);
+        args.deinit(allocator);
+    }
+
+    var current_token: ArrayList(u8) = .empty;
+    defer current_token.deinit(allocator);
+
+    var state: State = .normal;
+    var in_token = false;
+    var i: usize = 0;
+
+    while (i < command_line.len) : (i += 1) {
+        const c = command_line[i];
+
+        switch (state) {
+            .normal => {
+                if (std.ascii.isWhitespace(c)) {
+                    if (in_token) {
+                        try args.append(allocator, try current_token.toOwnedSlice(allocator));
+                        in_token = false;
+                    }
+                } else if (c == '\'') {
+                    state = .single_quote;
+                    in_token = true;
+                } else if (c == '"') {
+                    state = .double_quote;
+                    in_token = true;
+                } else if (c == '\\') {
+                    in_token = true;
+                    if (i + 1 < command_line.len) {
+                        i += 1;
+                        try current_token.append(allocator, command_line[i]);
+                    }
+                } else {
+                    in_token = true;
+                    try current_token.append(allocator, c);
+                }
+            },
+            .single_quote => {
+                if (c == '\'') {
+                    state = .normal;
+                } else {
+                    try current_token.append(allocator, c);
+                }
+            },
+            .double_quote => {
+                if (c == '"') {
+                    state = .normal;
+                } else if (c == '\\' and i + 1 < command_line.len) {
+                    const next_c = command_line[i + 1];
+
+                    if (next_c == '\\' or next_c == '"' or next_c == '$') {
+                        i += 1;
+                        try current_token.append(allocator, next_c);
+                    } else {
+                        try current_token.append(allocator, c);
+                    }
+                } else {
+                    try current_token.append(allocator, c);
+                }
+            },
+        }
+    }
+
+    if (state != .normal) return error.UnclosedQuote;
+    if (in_token) try args.append(allocator, try current_token.toOwnedSlice(allocator));
+
+    return args.toOwnedSlice(allocator);
+}
+
 pub fn createChildProcess(
     io: std.Io,
     stdout: *std.Io.Writer,
@@ -91,14 +170,7 @@ pub fn main(init: std.process.Init) !void {
 
         if (command_line.len == 0) continue;
 
-        var token_list: ArrayList([]const u8) = .empty;
-        defer token_list.deinit(allocator);
-
-        var token_iter = std.mem.tokenizeAny(u8, command_line, " ");
-
-        while (token_iter.next()) |token| try token_list.append(allocator, token);
-        const args: []const []const u8 = try token_list.toOwnedSlice(allocator);
-        defer allocator.free(args);
+        const args: []const []const u8 = try parseArguments(allocator, command_line);
 
         if (std.mem.eql(u8, args[0], "exit")) {
             try stdout.writeAll("Goodbye!\n");
