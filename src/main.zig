@@ -170,7 +170,15 @@ pub fn main(init: std.process.Init) !void {
 
         if (command_line.len == 0) continue;
 
-        const args: []const []const u8 = try parseArguments(allocator, command_line);
+        const args = parseArguments(allocator, command_line) catch |err| {
+            try reportError(stderr, err);
+            continue;
+        };
+
+        defer {
+            for (args) |arg| allocator.free(arg);
+            allocator.free(args);
+        }
 
         if (std.mem.eql(u8, args[0], "exit")) {
             try stdout.writeAll("Goodbye!\n");
