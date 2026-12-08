@@ -8,6 +8,13 @@ const State = enum {
     double_quote,
 };
 
+const Command = struct {
+    args: []const []const u8,
+    stdin_file: ?[]const u8 = null,
+    stdout_file: ?[]const u8 = null,
+    append_stdout: bool = false,
+};
+
 pub fn parseArguments(allocator: Allocator, command_line: []const u8) ![][]const u8 {
     var args: ArrayList([]const u8) = .empty;
     errdefer {
@@ -81,15 +88,47 @@ pub fn parseArguments(allocator: Allocator, command_line: []const u8) ![][]const
     return args.toOwnedSlice(allocator);
 }
 
+pub fn parseCommand(allocator: Allocator, args: []const []const u8) !Command {
+    var command_args = ArrayList([]const u8).empty;
+    errdefer command_args.deinit(allocator);
+
+    var i: usize = 0;
+    var stdout_file: ?[]const u8 = null;
+
+    while (i < args.len) : (i += 1) {
+        if (std.mem.eql(u8, args[i], ">")) {
+            if (i + 1 < args.len) {
+                i += 1;
+                stdout_file = args[i];
+            } else {
+                return error.MissingFileSpecification;
+            }
+        } else {
+            try command_args.append(allocator, args[i]);
+        }
+    }
+
+    return Command{
+        .args = try command_args.toOwnedSlice(allocator),
+        .stdout_file = stdout_file,
+    };
+}
+
 pub fn createChildProcess(
     io: std.Io,
     stdout: *std.Io.Writer,
     stderr: *std.Io.Writer,
-    args: []const []const u8,
+    command: Command,
+    stdout_file: ?std.Io.File,
 ) !void {
     var child = try std.process.spawn(
         io,
-        .{ .argv = args, .stdin = .inherit, .stdout = .inherit, .stderr = .inherit },
+        .{
+            .argv = command.args,
+            .stdin = .inherit,
+            .stdout = if (stdout_file) |file| .{ .file = file } else .inherit,
+            .stderr = .inherit,
+        },
     );
 
     const term = try child.wait(io);
@@ -180,12 +219,42 @@ pub fn main(init: std.process.Init) !void {
             allocator.free(args);
         }
 
+        const command = parseCommand(allocator, args) catch |err| {
+            try reportError(stderr, err);
+            continue;
+        };
+
+        defer allocator.free(command.args);
+
+        if (command.args.len == 0) continue;
+
+        var out_file: ?std.Io.File = null;
+        defer if (out_file) |file| file.close(init.io);
+
+        var file_buffer: [1024]u8 = undefined;
+        var file_writer: std.Io.File.Writer = undefined;
+        var target_stdout: *std.Io.Writer = stdout;
+
+        if (command.stdout_file) |filename| {
+            out_file = std.Io.Dir.cwd().createFile(
+                init.io,
+                filename,
+                .{ .truncate = !command.append_stdout },
+            ) catch |err| {
+                try reportError(stderr, err);
+                continue;
+            };
+
+            file_writer = out_file.?.writer(init.io, &file_buffer);
+            target_stdout = &file_writer.interface;
+        }
+
         if (std.mem.eql(u8, args[0], "exit")) {
             try stdout.writeAll("Goodbye!\n");
             try stdout.flush();
             break;
         } else if (std.mem.eql(u8, args[0], "pwd")) {
-            pwd(init.io, stdout) catch |err| try reportError(stderr, err);
+            pwd(init.io, target_stdout) catch |err| try reportError(stderr, err);
         } else if (std.mem.eql(u8, args[0], "cd")) {
             cd(init.io, init.environ_map, args) catch |err| try reportError(stderr, err);
         } else {
@@ -193,7 +262,8 @@ pub fn main(init: std.process.Init) !void {
                 init.io,
                 stdout,
                 stderr,
-                args,
+                command,
+                out_file,
             ) catch |err| {
                 try reportError(stderr, err);
             };

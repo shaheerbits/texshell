@@ -1,3 +1,4 @@
 .zig-cache
 src/root.zig
 zig-out
+test.txt
