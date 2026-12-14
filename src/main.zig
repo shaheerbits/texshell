@@ -56,6 +56,7 @@ pub fn parseArguments(allocator: Allocator, command_line: []const u8) ![][]const
                     try current_token.append(allocator, c);
                 }
             },
+
             .single_quote => {
                 if (c == '\'') {
                     state = .normal;
@@ -63,6 +64,7 @@ pub fn parseArguments(allocator: Allocator, command_line: []const u8) ![][]const
                     try current_token.append(allocator, c);
                 }
             },
+
             .double_quote => {
                 if (c == '"') {
                     state = .normal;
@@ -249,14 +251,14 @@ pub fn main(init: std.process.Init) !void {
             target_stdout = &file_writer.interface;
         }
 
-        if (std.mem.eql(u8, args[0], "exit")) {
+        if (std.mem.eql(u8, command.args[0], "exit")) {
             try stdout.writeAll("Goodbye!\n");
             try stdout.flush();
             break;
-        } else if (std.mem.eql(u8, args[0], "pwd")) {
+        } else if (std.mem.eql(u8, command.args[0], "pwd")) {
             pwd(init.io, target_stdout) catch |err| try reportError(stderr, err);
-        } else if (std.mem.eql(u8, args[0], "cd")) {
-            cd(init.io, init.environ_map, args) catch |err| try reportError(stderr, err);
+        } else if (std.mem.eql(u8, command.args[0], "cd")) {
+            cd(init.io, init.environ_map, command.args) catch |err| try reportError(stderr, err);
         } else {
             createChildProcess(
                 init.io,
