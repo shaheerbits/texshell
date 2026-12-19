@@ -15,6 +15,98 @@ const Command = struct {
     append_stdout: bool = false,
 };
 
+pub fn main(init: std.process.Init) !void {
+    var stdin_buffer: [512]u8 = undefined;
+    var stdin_reader = std.Io.File.stdin().reader(init.io, &stdin_buffer);
+    const stdin = &stdin_reader.interface;
+
+    var stdout_buffer: [512]u8 = undefined;
+    var stdout_writer = std.Io.File.stdout().writer(init.io, &stdout_buffer);
+    const stdout = &stdout_writer.interface;
+
+    var stderr_buffer: [512]u8 = undefined;
+    var stderr_writer = std.Io.File.stderr().writer(init.io, &stderr_buffer);
+    const stderr = &stderr_writer.interface;
+
+    var safe_allocator: std.heap.SafeAllocator = .init(
+        std.heap.page_allocator,
+        .{},
+    );
+
+    defer std.debug.assert(safe_allocator.deinit() == 0);
+    const allocator = safe_allocator.allocator();
+
+    while (true) {
+        try stdout.writeAll("Texshell > ");
+        try stdout.flush();
+
+        const input = try stdin.takeDelimiter('\n') orelse break;
+        const command_line = std.mem.trim(u8, input, &std.ascii.whitespace);
+
+        if (command_line.len == 0) continue;
+
+        const args = parseArguments(allocator, command_line) catch |err| {
+            try reportError(stderr, err);
+            continue;
+        };
+
+        defer {
+            for (args) |arg| allocator.free(arg);
+            allocator.free(args);
+        }
+
+        const command = parseCommand(allocator, args) catch |err| {
+            try reportError(stderr, err);
+            continue;
+        };
+
+        defer allocator.free(command.args);
+
+        if (command.args.len == 0) continue;
+
+        var out_file: ?std.Io.File = null;
+        defer if (out_file) |file| file.close(init.io);
+
+        var file_buffer: [1024]u8 = undefined;
+        var file_writer: std.Io.File.Writer = undefined;
+        var target_stdout: *std.Io.Writer = stdout;
+
+        if (command.stdout_file) |filename| {
+            out_file = std.Io.Dir.cwd().createFile(
+                init.io,
+                filename,
+                .{ .truncate = !command.append_stdout },
+            ) catch |err| {
+                try reportError(stderr, err);
+                continue;
+            };
+
+            file_writer = out_file.?.writer(init.io, &file_buffer);
+            target_stdout = &file_writer.interface;
+        }
+
+        if (std.mem.eql(u8, command.args[0], "exit")) {
+            try stdout.writeAll("Goodbye!\n");
+            try stdout.flush();
+            break;
+        } else if (std.mem.eql(u8, command.args[0], "pwd")) {
+            pwd(init.io, target_stdout) catch |err| try reportError(stderr, err);
+        } else if (std.mem.eql(u8, command.args[0], "cd")) {
+            cd(init.io, init.environ_map, command.args) catch |err| try reportError(stderr, err);
+        } else {
+            createChildProcess(
+                init.io,
+                stdout,
+                stderr,
+                command,
+                out_file,
+            ) catch |err| {
+                try reportError(stderr, err);
+            };
+        }
+    }
+}
+
 pub fn parseArguments(allocator: Allocator, command_line: []const u8) ![][]const u8 {
     var args: ArrayList([]const u8) = .empty;
     errdefer {
@@ -179,96 +271,4 @@ pub fn cd(io: std.Io, environ_map: *std.process.Environ.Map, args: []const []con
         args[1];
 
     try std.process.setCurrentPath(io, target_dir);
-}
-
-pub fn main(init: std.process.Init) !void {
-    var stdin_buffer: [512]u8 = undefined;
-    var stdin_reader = std.Io.File.stdin().reader(init.io, &stdin_buffer);
-    const stdin = &stdin_reader.interface;
-
-    var stdout_buffer: [512]u8 = undefined;
-    var stdout_writer = std.Io.File.stdout().writer(init.io, &stdout_buffer);
-    const stdout = &stdout_writer.interface;
-
-    var stderr_buffer: [512]u8 = undefined;
-    var stderr_writer = std.Io.File.stderr().writer(init.io, &stderr_buffer);
-    const stderr = &stderr_writer.interface;
-
-    var safe_allocator: std.heap.SafeAllocator = .init(
-        std.heap.page_allocator,
-        .{},
-    );
-
-    defer std.debug.assert(safe_allocator.deinit() == 0);
-    const allocator = safe_allocator.allocator();
-
-    while (true) {
-        try stdout.writeAll("Texshell > ");
-        try stdout.flush();
-
-        const input = try stdin.takeDelimiter('\n') orelse break;
-        const command_line = std.mem.trim(u8, input, &std.ascii.whitespace);
-
-        if (command_line.len == 0) continue;
-
-        const args = parseArguments(allocator, command_line) catch |err| {
-            try reportError(stderr, err);
-            continue;
-        };
-
-        defer {
-            for (args) |arg| allocator.free(arg);
-            allocator.free(args);
-        }
-
-        const command = parseCommand(allocator, args) catch |err| {
-            try reportError(stderr, err);
-            continue;
-        };
-
-        defer allocator.free(command.args);
-
-        if (command.args.len == 0) continue;
-
-        var out_file: ?std.Io.File = null;
-        defer if (out_file) |file| file.close(init.io);
-
-        var file_buffer: [1024]u8 = undefined;
-        var file_writer: std.Io.File.Writer = undefined;
-        var target_stdout: *std.Io.Writer = stdout;
-
-        if (command.stdout_file) |filename| {
-            out_file = std.Io.Dir.cwd().createFile(
-                init.io,
-                filename,
-                .{ .truncate = !command.append_stdout },
-            ) catch |err| {
-                try reportError(stderr, err);
-                continue;
-            };
-
-            file_writer = out_file.?.writer(init.io, &file_buffer);
-            target_stdout = &file_writer.interface;
-        }
-
-        if (std.mem.eql(u8, command.args[0], "exit")) {
-            try stdout.writeAll("Goodbye!\n");
-            try stdout.flush();
-            break;
-        } else if (std.mem.eql(u8, command.args[0], "pwd")) {
-            pwd(init.io, target_stdout) catch |err| try reportError(stderr, err);
-        } else if (std.mem.eql(u8, command.args[0], "cd")) {
-            cd(init.io, init.environ_map, command.args) catch |err| try reportError(stderr, err);
-        } else {
-            createChildProcess(
-                init.io,
-                stdout,
-                stderr,
-                command,
-                out_file,
-            ) catch |err| {
-                try reportError(stderr, err);
-            };
-        }
-    }
 }
